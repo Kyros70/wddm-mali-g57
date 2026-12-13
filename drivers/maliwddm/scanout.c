@@ -240,7 +240,7 @@ void MwScanToFb(MW_ADAPTER *A)
         return;
     W(A, DPU_LAY0_ADDR0, A->Fb.PhysicAddress.LowPart);
     KeMemoryBarrier();
-    W(A, DPU_CTRL, BIT_DPU_REG_UPDATE);
+    W(A, DPU_CTRL, R(A, DPU_CTRL) | BIT_DPU_REG_UPDATE);
     KeMemoryBarrier();
     A->ScanShowing = FALSE;
     A->ScanToFbs++;
@@ -333,7 +333,7 @@ BOOLEAN MwScanFlip(MW_ADAPTER *A, MW_ALLOCATION *P)
         return FALSE;
     W(A, DPU_LAY0_ADDR0, P->ScanIova);
     KeMemoryBarrier();
-    W(A, DPU_CTRL, BIT_DPU_REG_UPDATE);
+    W(A, DPU_CTRL, R(A, DPU_CTRL) | BIT_DPU_REG_UPDATE);
     KeMemoryBarrier();
     A->ScanShowing = TRUE;
     A->ScanFlips++;

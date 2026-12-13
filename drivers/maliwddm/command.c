@@ -1273,7 +1273,7 @@ static VOID FlipKickDpc(PKDPC Dpc, PVOID Context, PVOID Arg1, PVOID Arg2)
  * instead of adding an extra frame of display latency. */
 void MwKickCopy(MW_ADAPTER *A)
 {
-    if (A->Stopping || A->CopyThread == NULL || !A->SourceVisible)
+    if (!A->FlipKick || A->Stopping || A->CopyThread == NULL || !A->SourceVisible)
         return;
     KeInsertQueueDpc(&A->FlipKickDpc, NULL, NULL);
 }

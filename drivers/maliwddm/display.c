@@ -465,8 +465,10 @@ NTSTATUS MwDisplayStart(MW_ADAPTER *A)
     MwHpdSettings(A);
     if (A->Hdmi.Level >= 3)
         (void)MwHpdReserve(A);
-    A->CachedPrimary = MwSetting(A, L"CachedPrimary", 1) != 0;
+    A->CachedPrimary = MwSetting(A, L"CachedPrimary", 0) != 0;
+    A->FlipKick = MwSetting(A, L"FlipKick", 0) != 0;
     MwLog(A, L"CachedPrimary", A->CachedPrimary);
+    MwLog(A, L"FlipKick", A->FlipKick);
     MwScanStart(A);
     /* Native panel mode only on UMS9230 DPU r5p0 (no RK3576 Esmart scaler). */
     A->Scaled = FALSE;
