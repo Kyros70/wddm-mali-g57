@@ -26,6 +26,31 @@
  */
 #include "maliwddm.h"
 
+/* A file C:\Windows\maliwddm.scanout turns hardware scan-out on, without the
+ * registry. Delete the file (from Android, with the Windows partition mounted)
+ * and the next boot copies frames again, so a black screen is recoverable. */
+static BOOLEAN MwScanFlagFile(void)
+{
+    UNICODE_STRING u;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK iosb;
+    HANDLE h = NULL;
+    NTSTATUS st;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return FALSE;
+    RtlInitUnicodeString(&u, L"\\SystemRoot\\maliwddm.scanout");
+    InitializeObjectAttributes(&oa, &u, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    st = ZwCreateFile(&h, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL,
+                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN,
+                      FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0);
+    if (NT_SUCCESS(st)) {
+        ZwClose(h);
+        return TRUE;
+    }
+    return FALSE;
+}
+
 /* UMS9230 DPU r5p0 + IOMMU VAU (qogirl6.dtsi, dpu_r5p0.c, sprd_iommuvau) */
 #define DPU_PA                  0x31000000ULL
 #define DPU_SIZE                0x1000u
@@ -214,7 +239,7 @@ void MwScanStart(MW_ADAPTER *A)
 
     /* Safe default = 0 until verified live via `m5test scan 1` (or persisted
      * via `m5test scan 5` / ScanOut = 1 in Device Parameters). */
-    A->ScanSetting = MwSetting(A, L"ScanOut", 0) != 0;
+    A->ScanSetting = (MwSetting(A, L"ScanOut", 0) != 0) || MwScanFlagFile();
     MwLog(A, L"ScanOutSetting", A->ScanSetting);
     if (A->ScanSetting) {
         MW_ESCAPE_SCANOUT_DATA d = {0};
