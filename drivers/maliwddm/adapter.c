@@ -183,11 +183,201 @@ static NTSTATUS APIENTRY MwAddDevice(IN_CONST_PDEVICE_OBJECT Pdo, OUT_PPVOID Con
  *
  * Above 600 MHz, a job that faults or times out puts the clock back to
  * GPLL / 2 = 594 MHz at once (GpuClkFallbacks counts it). */
-/* UMS9230 GPU clock / thermal stubs: RK3576 CRU (0x27200000) and TSADC
- * (0x2AE70000) do not exist on UMS9230 and touching them causes an ARM64
- * SError. Keep TDR log work-item init and safe 384 MHz / 614.4 MHz reporting. */
-#define MW_UMS9230_GPU_HZ       384000000u
-#define MW_UMS9230_GPU_MAX_HZ   614400000u
+/* Unisoc UMS9230 (QogirL6 / Infinix Smart 8 X6525) Mali-G57 GPU clock,
+ * SC2730 DCDC_GPU rail voltage readback, and THM2 GPU thermal sensor.
+ * Register layout verified against live x6525.dtb + kernel-sprd:
+ *   - GPU_APB      (0x23000000): +0x04 gpu_core_clk, +0x08 gpu_mem_clk, +0x0C gpu_sys_clk
+ *     parents[6] = { 26M, 384M, 512M, 614.4M, 768M, 850M }, sel=[6:4], div=[10:8]
+ *   - AON_APB      (0x64000000): +0x1008 EB2_SET BIT(2) = thm2_eb
+ *   - THM2         (0x644D0000): +0x00 THM_CTL, +0x5C SENSOR0_TEMP (gpu-sensor@0)
+ *     T_mC = raw * 262 - 66400 (sharkl5/ums512/qogirl6 thermal)
+ *   - ADI / SC2730 (0x64200000): DCDC_GPU_VOL (0x1854) bits[8:0] * 3125 uV */
+#define MW_UMS9230_GPU_APB_PA       0x23000000ULL
+#define MW_UMS9230_GPU_CORE_CLK     0x04u
+#define MW_UMS9230_GPU_MEM_CLK      0x08u
+#define MW_UMS9230_GPU_SYS_CLK      0x0Cu
+#define MW_UMS9230_GPU_SEL_SAFE     1u      /* twpll-384m (700 mV) */
+#define MW_UMS9230_GPU_SEL_614      3u      /* lpll-614m4 (750 mV) */
+#define MW_UMS9230_GPU_SEL_768      4u      /* twpll-768m (800 mV) */
+#define MW_UMS9230_GPU_HZ           384000000u
+#define MW_UMS9230_GPU_MAX_HZ       614400000u
+#define MW_UMS9230_GPU_OC_HZ        768000000u
+#define MW_UMS9230_UV_614           750000u
+#define MW_UMS9230_UV_768           800000u
+
+#define MW_UMS9230_AON_APB_PA       0x64000000ULL
+#define MW_UMS9230_AON_EB2_SET      0x1008u
+#define MW_UMS9230_THM2_EB          (1u << 2)
+
+#define MW_UMS9230_THM2_PA          0x644D0000ULL
+#define MW_UMS9230_THM_CTL          0x00u
+#define MW_UMS9230_THM_SEN0_TEMP    0x5Cu
+#define MW_UMS9230_THM_RAW_MASK     0x3FFu
+#define MW_UMS9230_THM_EN_BITS      ((1u << 0) | (1u << 1) | (1u << 2))
+#define MW_UMS9230_THM_SET_RDY      (1u << 12)
+#define MW_UMS9230_THM_SET_RDY_ST   (1u << 13)
+#define MW_UMS9230_THM_IDEAL_K      262L
+#define MW_UMS9230_THM_IDEAL_B      66400L
+
+#define MW_UMS9230_ADI_PA           0x64200000ULL
+#define MW_UMS9230_ADI_SLAVE_PHYS   0x64220000u
+#define MW_UMS9230_ADI_RD_CMD       0x28u
+#define MW_UMS9230_ADI_RD_DATA      0x2Cu
+#define MW_UMS9230_ADI_FIFO_STS     0x30u
+#define MW_UMS9230_ADI_RD_BUSY      0x80000000u
+#define MW_UMS9230_SC2730_GPU_VOL   0x1854u
+
+static const ULONG g_Ums9230GpuParents[8] = {
+    26000000u,  /* 0: ext-26m */
+    384000000u, /* 1: twpll-384m */
+    512000000u, /* 2: twpll-512m */
+    614400000u, /* 3: lpll-614m4 */
+    768000000u, /* 4: twpll-768m */
+    850000000u, /* 5: gpll */
+    850000000u,
+    850000000u,
+};
+
+static ULONG Ums9230ClkHzFromReg(ULONG RegVal)
+{
+    ULONG sel = (RegVal >> 4) & 7u;
+    ULONG div = ((RegVal >> 8) & 7u) + 1u;
+    return g_Ums9230GpuParents[sel] / div;
+}
+
+static ULONG Ums9230ReadGpuRailUv(void)
+{
+    PHYSICAL_ADDRESS pa;
+    PUCHAR adi;
+    ULONG i, sts, val, uv = 0;
+
+    pa.QuadPart = (LONGLONG)MW_UMS9230_ADI_PA;
+    adi = (PUCHAR)MmMapIoSpaceEx(pa, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
+    if (adi == NULL)
+        return 0;
+
+    for (i = 0; i < 1000; i++) {
+        sts = READ_REGISTER_ULONG((volatile ULONG *)(adi + MW_UMS9230_ADI_FIFO_STS));
+        if ((sts & (1u << 10)) != 0 && (sts & (1u << 11)) == 0 && (sts & (1u << 15)) == 0)
+            break;
+        KeStallExecutionProcessor(1);
+    }
+    WRITE_REGISTER_ULONG((volatile ULONG *)(adi + MW_UMS9230_ADI_RD_CMD),
+                         MW_UMS9230_ADI_SLAVE_PHYS + MW_UMS9230_SC2730_GPU_VOL);
+    KeMemoryBarrier();
+    for (i = 0; i < 2000; i++) {
+        val = READ_REGISTER_ULONG((volatile ULONG *)(adi + MW_UMS9230_ADI_RD_DATA));
+        if ((val & MW_UMS9230_ADI_RD_BUSY) == 0) {
+            uv = (val & 0x1FFu) * 3125u;
+            break;
+        }
+        KeStallExecutionProcessor(1);
+    }
+    MmUnmapIoSpace(adi, PAGE_SIZE);
+    return uv;
+}
+
+/* Switch UMS9230 gpu_core_clk + gpu_mem_clk to parent Sel (div=0).
+ * Caller holds A->ClkLock or runs during StartDevice before GPU jobs start. */
+static ULONG Ums9230ClkWriteSelLocked(MW_ADAPTER *A, ULONG Sel)
+{
+    ULONG core, mem, sys, ncore, nmem, sysDiv;
+
+    if (A->CruClkVa == NULL || Sel > MW_UMS9230_GPU_SEL_768)
+        return 0;
+
+    /* Keep gpu_sys_clk <= 384 MHz (div >= 1 when gpu_mem_clk > 384 MHz). */
+    sys = READ_REGISTER_ULONG((volatile ULONG *)(A->CruClkVa + MW_UMS9230_GPU_SYS_CLK));
+    sysDiv = (sys >> 4) & 7u;
+    if (Sel > MW_UMS9230_GPU_SEL_SAFE && sysDiv < 1u) {
+        WRITE_REGISTER_ULONG((volatile ULONG *)(A->CruClkVa + MW_UMS9230_GPU_SYS_CLK),
+                             (sys & ~(7u << 4)) | (1u << 4));
+        KeMemoryBarrier();
+    }
+
+    core = READ_REGISTER_ULONG((volatile ULONG *)(A->CruClkVa + MW_UMS9230_GPU_CORE_CLK));
+    mem  = READ_REGISTER_ULONG((volatile ULONG *)(A->CruClkVa + MW_UMS9230_GPU_MEM_CLK));
+    ncore = (core & ~0x770u) | ((Sel & 7u) << 4) | 1u;
+    nmem  = (mem  & ~0x770u) | ((Sel & 7u) << 4) | 1u;
+
+    if (ncore != core) {
+        WRITE_REGISTER_ULONG((volatile ULONG *)(A->CruClkVa + MW_UMS9230_GPU_CORE_CLK), ncore);
+    }
+    if (nmem != mem) {
+        WRITE_REGISTER_ULONG((volatile ULONG *)(A->CruClkVa + MW_UMS9230_GPU_MEM_CLK), nmem);
+    }
+    KeMemoryBarrier();
+
+    A->GpuClk = (Sel << 8) | 1u;
+    A->GpuClkIsHigh = (Sel > MW_UMS9230_GPU_SEL_SAFE);
+    A->ClkSwitches++;
+    return READ_REGISTER_ULONG((volatile ULONG *)(A->CruClkVa + MW_UMS9230_GPU_CORE_CLK));
+}
+
+static void ClkLogQueue(MW_ADAPTER *A);
+
+static ULONGLONG Ums9230NowMs(void)
+{
+    return KeQueryInterruptTime() / 10000ULL;
+}
+
+static BOOLEAN Ums9230ThmReadRaw(MW_ADAPTER *A, ULONG *RawOut, long *MilliCOut)
+{
+    ULONG raw;
+    if (A->TsadcVa == NULL)
+        return FALSE;
+    raw = READ_REGISTER_ULONG((volatile ULONG *)(A->TsadcVa + MW_UMS9230_THM_SEN0_TEMP)) & MW_UMS9230_THM_RAW_MASK;
+    if (raw < 150u || raw > 850u)
+        return FALSE;
+    if (RawOut != NULL)
+        *RawOut = raw;
+    if (MilliCOut != NULL)
+        *MilliCOut = (long)raw * MW_UMS9230_THM_IDEAL_K - MW_UMS9230_THM_IDEAL_B;
+    return TRUE;
+}
+
+static VOID Ums9230ThermDpc(PKDPC Dpc, PVOID Context, PVOID Arg1, PVOID Arg2)
+{
+    MW_ADAPTER *A = (MW_ADAPTER *)Context;
+    long mc = 0;
+    int valid, act;
+    KIRQL irql;
+    BOOLEAN logChanged = FALSE;
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(Arg1);
+    UNREFERENCED_PARAMETER(Arg2);
+
+    if (!A->ThermOn || A->Stopped)
+        return;
+
+    valid = Ums9230ThmReadRaw(A, NULL, &mc) ? 1 : 0;
+
+    KeAcquireSpinLock(&A->ClkLock, &irql);
+    {
+        ULONG faults = (ULONG)InterlockedExchange((volatile LONG *)&A->HighFaultEvents, 0);
+        ULONGLONG nowMs = Ums9230NowMs();
+        while (faults-- > 0) {
+            if (MwThermalFault(&A->Therm, nowMs, 1))
+                logChanged = TRUE;
+        }
+        act = MwThermalStep(&A->Therm, valid, mc, nowMs, A->RestoreHoldMs);
+        if (act == MW_THERMAL_DROP && A->GpuClkIsHigh) {
+            A->GpuClkThermalDrops++;
+            A->ClkPending = (MW_UMS9230_GPU_SEL_SAFE << 8) | 1u;
+            logChanged = TRUE;
+        } else if (act == MW_THERMAL_RESTORE && A->GpuClkWanted != 0 && !A->GpuClkIsHigh) {
+            A->GpuClkThermalRestores++;
+            A->ClkPending = A->GpuClkWanted;
+            logChanged = TRUE;
+        }
+    }
+    KeReleaseSpinLock(&A->ClkLock, irql);
+
+    if (A->ClkPending != 0)
+        MwGpuClkBetweenChains(A);
+    if (logChanged)
+        ClkLogQueue(A);
+}
 
 PDRIVER_OBJECT MwDriverObject;
 
@@ -264,10 +454,18 @@ void MwTdrLogQueue(MW_ADAPTER *A)
     ClkLogQueue(A);
 }
 
-/* Once per start, at passive level: initialize TDR log work item and
- * zero RK3576 CRU/TSADC fields without mapping any RK3576 MMIO. */
+/* Once per start, at passive level: map UMS9230 GPU_APB (0x23000000) for
+ * live clock readback + safe boost, enable/map THM2 (0x644D0000) GPU die
+ * thermal sensor, read SC2730 DCDC_GPU rail voltage via ADI, and start the
+ * 1 Hz thermal guard timer. */
 static void GpuRailInit(MW_ADAPTER *A)
 {
+    PHYSICAL_ADDRESS pa;
+    PUCHAR aon;
+    ULONG bootCore = 0, bootMem = 0, bootSys = 0, targetSel = 0;
+    ULONG highSetting, raw = 0;
+    long mc = 0;
+
     A->RailUv = 0;
     A->RailSource = 0;
     A->RailOtpMv = 0;
@@ -275,6 +473,8 @@ static void GpuRailInit(MW_ADAPTER *A)
     A->RailNotPlain = FALSE;
     A->GpuClkHigh = 0;
     A->GpuClkHighDefault = FALSE;
+    A->GpuClkIsHigh = FALSE;
+    A->GpuClk = 0;
     A->PerfData = MwSetting(A, L"PerfData", 1);
     A->PerfSeen = 0;
     A->CruClkVa = NULL;
@@ -286,58 +486,192 @@ static void GpuRailInit(MW_ADAPTER *A)
     A->ClkPending = 0;
     A->HighFaultEvents = 0;
     A->HighFaultsSeen = 0;
-    A->RestoreHoldMs = 0;
+    A->RestoreHoldMs = MwThermalHoldMs(MwSetting(A, L"GpuClkRestoreHoldSec", 0));
+
     if (A->ClkLogItem == NULL && MwDriverObject != NULL) {
         A->ClkLogItem = (PIO_WORKITEM)ExAllocatePool2(POOL_FLAG_NON_PAGED, IoSizeofWorkItem(), MW_TAG);
         if (A->ClkLogItem != NULL)
             IoInitializeWorkItem(MwDriverObject, A->ClkLogItem);
     }
-    MwLog(A, L"GpuClkThermalGuard", 0);
+
+    /* 1. Read SC2730 DCDC_GPU rail voltage (read-only ADI) */
+    A->RailUv = Ums9230ReadGpuRailUv();
+    if (A->RailUv != 0)
+        A->RailSource = 1;
+    MwLog(A, L"GpuRailUv", A->RailUv);
+
+    /* 2. Enable and map THM2 (0x644D0000, gpu-sensor@0) */
+    pa.QuadPart = (LONGLONG)MW_UMS9230_AON_APB_PA;
+    aon = (PUCHAR)MmMapIoSpaceEx(pa, 0x2000, PAGE_READWRITE | PAGE_NOCACHE);
+    if (aon != NULL) {
+        WRITE_REGISTER_ULONG((volatile ULONG *)(aon + MW_UMS9230_AON_EB2_SET), MW_UMS9230_THM2_EB);
+        KeMemoryBarrier();
+        MmUnmapIoSpace(aon, 0x2000);
+    }
+    pa.QuadPart = (LONGLONG)MW_UMS9230_THM2_PA;
+    A->TsadcVa = (PUCHAR)MmMapIoSpaceEx(pa, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
+    if (A->TsadcVa != NULL) {
+        ULONG ctl = READ_REGISTER_ULONG((volatile ULONG *)(A->TsadcVa + MW_UMS9230_THM_CTL));
+        if ((ctl & MW_UMS9230_THM_EN_BITS) != MW_UMS9230_THM_EN_BITS) {
+            ULONG i;
+            for (i = 0; i < 100; i++) {
+                if ((READ_REGISTER_ULONG((volatile ULONG *)(A->TsadcVa + MW_UMS9230_THM_CTL)) &
+                     MW_UMS9230_THM_SET_RDY_ST) == 0)
+                    break;
+                KeStallExecutionProcessor(10);
+            }
+            ctl |= MW_UMS9230_THM_EN_BITS | MW_UMS9230_THM_SET_RDY;
+            WRITE_REGISTER_ULONG((volatile ULONG *)(A->TsadcVa + MW_UMS9230_THM_CTL), ctl);
+            KeMemoryBarrier();
+        }
+        MwLog(A, L"GpuThmCtl", READ_REGISTER_ULONG((volatile ULONG *)(A->TsadcVa + MW_UMS9230_THM_CTL)));
+        if (Ums9230ThmReadRaw(A, &raw, &mc)) {
+            A->Therm.LastMilliC = mc;
+            MwLog(A, L"GpuTempRaw", raw);
+            MwLog(A, L"GpuTempMilliC", (ULONG)mc);
+        }
+    }
+
+    /* 3. Map GPU_APB (0x23000000) and read boot GPU clocks */
+    pa.QuadPart = (LONGLONG)MW_UMS9230_GPU_APB_PA;
+    A->CruClkVa = (PUCHAR)MmMapIoSpaceEx(pa, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
+    if (A->CruClkVa != NULL) {
+        bootCore = READ_REGISTER_ULONG((volatile ULONG *)(A->CruClkVa + MW_UMS9230_GPU_CORE_CLK));
+        bootMem  = READ_REGISTER_ULONG((volatile ULONG *)(A->CruClkVa + MW_UMS9230_GPU_MEM_CLK));
+        bootSys  = READ_REGISTER_ULONG((volatile ULONG *)(A->CruClkVa + MW_UMS9230_GPU_SYS_CLK));
+        MwLog(A, L"GpuClkBootCore", bootCore);
+        MwLog(A, L"GpuClkBootMem", bootMem);
+        MwLog(A, L"GpuClkBootSys", bootSys);
+        MwLog(A, L"GpuClkBootHz", Ums9230ClkHzFromReg(bootCore));
+
+        /* GpuClkHigh: default 1 (614.4 MHz) when DCDC_GPU >= 750 mV;
+         * 0 keeps boot clock; 2 allows 768 MHz when DCDC_GPU >= 800 mV. */
+        highSetting = MwSetting(A, L"GpuClkHigh", 0xFFFFFFFFu);
+        if (highSetting == 0xFFFFFFFFu) {
+            A->GpuClkHighDefault = TRUE;
+            highSetting = (A->RailUv >= MW_UMS9230_UV_614) ? 1u : 0u;
+        }
+        A->GpuClkHigh = highSetting;
+
+        if (highSetting >= 2u && A->RailUv >= MW_UMS9230_UV_768) {
+            targetSel = MW_UMS9230_GPU_SEL_768;
+        } else if (highSetting >= 1u && A->RailUv >= MW_UMS9230_UV_614) {
+            targetSel = MW_UMS9230_GPU_SEL_614;
+        }
+
+        if (targetSel > ((bootCore >> 4) & 7u)) {
+            ULONG afterCore;
+            A->GpuClkWanted = (targetSel << 8) | 1u;
+            afterCore = Ums9230ClkWriteSelLocked(A, targetSel);
+            MwLog(A, L"GpuClkBoostCore", afterCore);
+            MwLog(A, L"GpuClkBoostHz", Ums9230ClkHzFromReg(afterCore));
+        } else {
+            A->GpuClk = (((bootCore >> 4) & 7u) << 8) | (((bootCore >> 8) & 7u) + 1u);
+            A->GpuClkIsHigh = (((bootCore >> 4) & 7u) > MW_UMS9230_GPU_SEL_SAFE);
+            if (A->GpuClkIsHigh)
+                A->GpuClkWanted = A->GpuClk;
+        }
+    }
+
+    /* 4. Start 1 Hz thermal guard timer whenever THM2 is mapped and GPU can boost */
+    if (A->TsadcVa != NULL && A->CruClkVa != NULL && A->GpuClkWanted != 0) {
+        LARGE_INTEGER due;
+        KeInitializeTimer(&A->ThermTimer);
+        KeInitializeDpc(&A->ThermDpc, Ums9230ThermDpc, A);
+        A->ThermOn = TRUE;
+        due.QuadPart = -(LONGLONG)MW_THERMAL_PERIOD_MS * 10000LL;
+        KeSetTimerEx(&A->ThermTimer, due, MW_THERMAL_PERIOD_MS, &A->ThermDpc);
+        MwLog(A, L"GpuClkThermalGuard", 1);
+    } else {
+        MwLog(A, L"GpuClkThermalGuard", 0);
+    }
 }
 
 void MwGpuClkBetweenChains(MW_ADAPTER *A)
 {
-    UNREFERENCED_PARAMETER(A);
+    ULONG pend;
+    KIRQL irql;
+
+    if (A == NULL || A->CruClkVa == NULL)
+        return;
+    pend = (ULONG)InterlockedExchange((volatile LONG *)&A->ClkPending, 0);
+    if (pend == 0)
+        return;
+
+    KeAcquireSpinLock(&A->ClkLock, &irql);
+    Ums9230ClkWriteSelLocked(A, (pend >> 8) & 7u);
+    KeReleaseSpinLock(&A->ClkLock, irql);
 }
 
 void MwGpuClkFallback(MW_ADAPTER *A)
 {
-    UNREFERENCED_PARAMETER(A);
+    KIRQL irql;
+
+    if (A == NULL || A->CruClkVa == NULL || !A->GpuClkIsHigh)
+        return;
+
+    KeAcquireSpinLock(&A->ClkLock, &irql);
+    if (A->GpuClkIsHigh) {
+        Ums9230ClkWriteSelLocked(A, MW_UMS9230_GPU_SEL_SAFE);
+        A->GpuClkFallbacks++;
+        InterlockedIncrement((volatile LONG *)&A->HighFaultEvents);
+    }
+    KeReleaseSpinLock(&A->ClkLock, irql);
+    ClkLogQueue(A);
 }
 
 void MwGpuClkResetFault(MW_ADAPTER *A)
 {
-    UNREFERENCED_PARAMETER(A);
+    KIRQL irql;
+
+    if (A == NULL)
+        return;
+    KeAcquireSpinLock(&A->ClkLock, &irql);
+    A->Therm.FaultLocked = 0;
+    A->Therm.FaultDropped = 0;
+    A->Therm.HighFaults = 0;
+    KeReleaseSpinLock(&A->ClkLock, irql);
 }
 
 static NTSTATUS GpuClk(MW_ADAPTER *A, MW_ESCAPE_GPUCLK_DATA *D, ULONG Size)
 {
-    UNREFERENCED_PARAMETER(A);
-    D->Applied = 0;
-    D->Stored = 0;
+    ULONG curCore = 0, curHz = MW_UMS9230_GPU_HZ;
+    long mc = 0;
+    BOOLEAN tempOk;
+
+    if (A->CruClkVa != NULL) {
+        curCore = READ_REGISTER_ULONG((volatile ULONG *)(A->CruClkVa + MW_UMS9230_GPU_CORE_CLK));
+        curHz = Ums9230ClkHzFromReg(curCore);
+    }
+    tempOk = Ums9230ThmReadRaw(A, NULL, &mc);
+
+    D->Applied = A->GpuClk;
+    D->Stored = A->GpuClk;
     if (Size >= MW_ESCAPE_GPUCLK_V2_SIZE) {
-        D->High = 0;
-        D->RailUv = 0;
-        D->RailSource = 0;
-        D->AllowedHz = MW_UMS9230_GPU_MAX_HZ;
-        D->NeedUv702 = 0;
-        D->Fallbacks = 0;
+        D->High = A->GpuClkHigh;
+        D->RailUv = A->RailUv;
+        D->RailSource = A->RailSource;
+        D->AllowedHz = (A->GpuClkHigh >= 2u && A->RailUv >= MW_UMS9230_UV_768)
+                     ? MW_UMS9230_GPU_OC_HZ
+                     : ((A->RailUv >= MW_UMS9230_UV_614) ? MW_UMS9230_GPU_MAX_HZ : curHz);
+        D->NeedUv702 = MW_UMS9230_UV_614;
+        D->Fallbacks = A->GpuClkFallbacks;
     }
     if (Size >= sizeof(MW_ESCAPE_GPUCLK_DATA)) {
-        D->ThermalGuard = 0;
-        D->ThermalHeld = 0;
-        D->ThermalMilliC = 0;
-        D->ThermalDrops = 0;
-        D->ThermalRestores = 0;
-        D->Wanted = 0;
+        D->ThermalGuard = A->ThermOn ? 1u : 0u;
+        D->ThermalHeld = A->Therm.Held ? 1u : 0u;
+        D->ThermalMilliC = tempOk ? (mw_s32)mc : (mw_s32)A->Therm.LastMilliC;
+        D->ThermalDrops = A->GpuClkThermalDrops;
+        D->ThermalRestores = A->GpuClkThermalRestores;
+        D->Wanted = A->GpuClkWanted;
     }
     if (Size >= MW_ESCAPE_GPUCLK_V3_SIZE) {
-        D->ThrottleReason = MW_THROTTLE_NONE;
-        D->HighFaults = 0;
-        D->RestoreHoldSec = 0;
+        D->ThrottleReason = MwThrottleReason(&A->Therm);
+        D->HighFaults = A->Therm.HighFaults;
+        D->RestoreHoldSec = (mw_u32)(A->RestoreHoldMs / 1000ULL);
         D->CoolForSec = 0;
-        D->Switches = 0;
-        D->Deferred = 0;
+        D->Switches = A->ClkSwitches;
+        D->Deferred = A->ClkDeferred;
     }
     return STATUS_SUCCESS;
 }
@@ -841,14 +1175,23 @@ C_ASSERT(DXGKQAITYPE_GPUVERSION == MW_QAI_GPUVERSION);
 
 int MwGpuTempMilliC(MW_ADAPTER *A, long *MilliC)
 {
-    UNREFERENCED_PARAMETER(A);
+    long mc = 0;
+    if (A != NULL && Ums9230ThmReadRaw(A, NULL, &mc)) {
+        *MilliC = mc;
+        return 1;
+    }
     *MilliC = 0;
     return 0;
 }
 
 ULONG MwGpuClkHzNow(MW_ADAPTER *A)
 {
-    UNREFERENCED_PARAMETER(A);
+    if (A != NULL && A->CruClkVa != NULL) {
+        ULONG core = READ_REGISTER_ULONG((volatile ULONG *)(A->CruClkVa + MW_UMS9230_GPU_CORE_CLK));
+        ULONG hz = Ums9230ClkHzFromReg(core);
+        if (hz != 0)
+            return hz;
+    }
     return MW_UMS9230_GPU_HZ;
 }
 
@@ -881,8 +1224,8 @@ static NTSTATUS MwQueryPerfData(MW_ADAPTER *A, const DXGKARG_QUERYADAPTERINFO *I
         RtlZeroMemory(&d, sizeof(d));
         d.Frequency = MwGpuClkHzNow(A);
         d.MaxFrequency = MW_UMS9230_GPU_MAX_HZ;
-        d.MaxFrequencyOC = MW_UMS9230_GPU_MAX_HZ;
-        d.Voltage = 0;
+        d.MaxFrequencyOC = MW_UMS9230_GPU_OC_HZ;
+        d.Voltage = A->RailUv / 1000u;
         return PerfOut(Info, &d, sizeof(d), MW_PD_NODE_SIZE);
     }
     case MW_QAI_ADAPTERPERFDATA: {
@@ -1229,17 +1572,29 @@ static void Stats(MW_ADAPTER *A, MW_ESCAPE_STATS_DATA *D, UINT Size)
 
 /* ---- MW_ESCAPE_PERF ---- */
 
-static void GpuClkRead(mw_u32 *Raw, mw_u32 *Hz)
+static void GpuClkRead(MW_ADAPTER *A, mw_u32 *Raw, mw_u32 *Hz)
 {
+    if (A != NULL && A->CruClkVa != NULL) {
+        ULONG core = READ_REGISTER_ULONG((volatile ULONG *)(A->CruClkVa + MW_UMS9230_GPU_CORE_CLK));
+        *Raw = core;
+        *Hz = Ums9230ClkHzFromReg(core);
+        return;
+    }
     *Raw = 0;
     *Hz = MW_UMS9230_GPU_HZ;
 }
 
 static void TempRead(MW_ADAPTER *A, MW_ESCAPE_PERF_DATA *D)
 {
-    UNREFERENCED_PARAMETER(A);
+    ULONG raw = 0;
+    long mc = 0;
     D->TempValid = 0;
-    D->GpuClkThermalDrops = 0;
+    D->GpuClkThermalDrops = A != NULL ? A->GpuClkThermalDrops : 0;
+    if (A != NULL && Ums9230ThmReadRaw(A, &raw, &mc)) {
+        D->TempValid = (1u << 3); /* channel 3 = GPU in m5test */
+        D->TsadcCode[3] = raw;
+        D->TempMilliC[3] = (mw_s32)mc;
+    }
 }
 
 static NTSTATUS EscapePerf(MW_ADAPTER *A, MW_ESCAPE_PERF_DATA *D)
@@ -1264,7 +1619,7 @@ static NTSTATUS EscapePerf(MW_ADAPTER *A, MW_ESCAPE_PERF_DATA *D)
     D->DpcMaxTicks = A->DpcMaxTicks;
     st = MwPerfSnapshot(A, D);
     if (A->GpuUp)
-        GpuClkRead(&D->ClkSel165, &D->GpuHz);
+        GpuClkRead(A, &D->ClkSel165, &D->GpuHz);
     else
         D->ClkSel165 = D->GpuHz = 0xFFFFFFFFu;
     TempRead(A, D);
