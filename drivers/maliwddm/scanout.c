@@ -263,7 +263,7 @@ void MwScanToFb(MW_ADAPTER *A)
 {
     if (!A->ScanReady || !A->ScanShowing || A->VopVa == NULL || A->Hdmi.Busy || A->Hdmi.Hold)
         return;
-    MwBc("scan: ToFb #%u (flips %u faults %u autooff %u) dpuctrl %08x lay0 %08x vau cfg %08x raw %08x", A->ScanToFbs + 1, A->ScanFlips, A->ScanFaults, A->ScanAutoOff, R(A, DPU_CTRL), R(A, DPU_LAY0_ADDR0), R(A, VAU_CFG), R(A, VAU_INT_RAW));
+    MwTrace("scan: ToFb #%u (flips %u faults %u autooff %u) dpuctrl %08x lay0 %08x vau cfg %08x raw %08x", A->ScanToFbs + 1, A->ScanFlips, A->ScanFaults, A->ScanAutoOff, R(A, DPU_CTRL), R(A, DPU_LAY0_ADDR0), R(A, VAU_CFG), R(A, VAU_INT_RAW));
     W(A, DPU_LAY0_ADDR0, A->Fb.PhysicAddress.LowPart);
     KeMemoryBarrier();
     W(A, DPU_CTRL, R(A, DPU_CTRL) | BIT_DPU_REG_UPDATE);
@@ -307,7 +307,7 @@ void MwScanCheck(MW_ADAPTER *A)
     if (addr == 0)
         addr = R(A, VAU_FAULT_RD_VA);
 
-    MwBc("scan: IOMMU FAULT raw %08x addr %08x, falling back", raw, addr);
+    MwTrace("scan: IOMMU FAULT raw %08x addr %08x, falling back", raw, addr);
     InterlockedExchange(&A->ScanOn, 0);
     MwScanToFb(A);
     W(A, VAU_INT_CLR, VAU_FAULT_MASK);
@@ -365,7 +365,7 @@ BOOLEAN MwScanFlip(MW_ADAPTER *A, MW_ALLOCATION *P)
     A->ScanShowing = TRUE;
     A->ScanFlips++;
     if (A->ScanFlips <= 40 || (A->ScanFlips & 511) == 0)
-        MwBc("scan: flip #%u iova %08x dpuctrl %08x lay0 %08x vau cfg %08x raw %08x maps %u mismatch %u noslot %u", A->ScanFlips, P->ScanIova, R(A, DPU_CTRL), R(A, DPU_LAY0_ADDR0), R(A, VAU_CFG), R(A, VAU_INT_RAW), A->ScanMaps, A->ScanMismatch, A->ScanNoSlot);
+        MwTrace("scan: flip #%u iova %08x dpuctrl %08x lay0 %08x vau cfg %08x raw %08x maps %u mismatch %u noslot %u", A->ScanFlips, P->ScanIova, R(A, DPU_CTRL), R(A, DPU_LAY0_ADDR0), R(A, VAU_CFG), R(A, VAU_INT_RAW), A->ScanMaps, A->ScanMismatch, A->ScanNoSlot);
     return TRUE;
 }
 
