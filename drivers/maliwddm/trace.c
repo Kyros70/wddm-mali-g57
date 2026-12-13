@@ -34,6 +34,8 @@
  * The file is appended to across boots and cut to zero when it passes
  * MW_TR_MAXBYTES; a boot stops logging after MW_TR_MAXLINES lines.
  */
+#include <ntddk.h>
+NTSYSAPI NTSTATUS NTAPI ZwFlushBuffersFile(_In_ HANDLE FileHandle, _Out_ PIO_STATUS_BLOCK IoStatusBlock);
 #include "maliwddm.h"
 
 #ifndef MW_BUILD
