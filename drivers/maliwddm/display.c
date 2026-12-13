@@ -221,9 +221,9 @@ static void FillSignal(MW_ADAPTER *Dev, D3DKMDT_VIDEO_SIGNAL_INFO *S)
  * VSync pace DWM cleanly at 90 Hz (11.111 ms). */
 static void TimingMadeUp(MW_ADAPTER *Dev)
 {
-    ULONG hz = MwSetting(Dev, L"RefreshHz", 90);
+    ULONG hz = 60;
     if (hz < 30 || hz > 120)
-        hz = 90;
+        hz = 60;
     Dev->TimingTotalW = Dev->Fb.Width + 280;
     Dev->TimingTotalH = Dev->Fb.Height + 45;
     Dev->TimingPixelRate = Dev->TimingTotalW * Dev->TimingTotalH * hz;
@@ -322,7 +322,7 @@ static void SynthesizePanelEdid(MW_ADAPTER *A)
         0x00, 0x00, 0x00, 0xFC, 0x00, 'X', '6', '5', '2', '5', ' ', 'D', 'S', 'I', 0x0A, 0x20, 0x20, 0x20
     };
     UCHAR *e = A->Edid;
-    ULONG hz = MwSetting(A, L"RefreshHz", 90);
+    ULONG hz = 60;
     UINT ha = A->Fb.Width, hb = 280;
     UINT va = A->Fb.Height, vb = 45;
     ULONG clk10k;
@@ -331,7 +331,7 @@ static void SynthesizePanelEdid(MW_ADAPTER *A)
     if (ha == 0 || va == 0 || ha > 4095 || va > 4095)
         return;
     if (hz < 30 || hz > 120)
-        hz = 90;
+        hz = 60;
     clk10k = (ULONG)(((ULONG64)(ha + hb) * (va + vb) * hz + 5000ULL) / 10000ULL);
     if (clk10k == 0 || clk10k > 0xFFFFu)
         return;
