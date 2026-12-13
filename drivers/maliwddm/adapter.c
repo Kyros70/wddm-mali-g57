@@ -2003,7 +2003,9 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     MwDriverObject = DriverObject;     /* the guard's work item (ClkLogWork) */
 
     /* WDDM 1.3 unless the WddmProbe setting asks for another (version.c). */
+    MwTrace("DriverEntry: MwVersionInit");
     MwVersionInit(RegistryPath);
+    MwTrace("DriverEntry: MwVersionInit done, interface 0x%x", (ULONG)MwDdiInterface);
     init.Version = MwDdiInterface;
     init.DxgkDdiAddDevice = MwAddDevice;
     init.DxgkDdiStartDevice = T_StartDevice;
@@ -2089,7 +2091,9 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
 
     /* The "RK3576 GPU" counters (pcw.c): whatever the version, and the
      * driver goes on without them if PCW refuses. */
+    MwTrace("DriverEntry: DDI table filled, MwPcwInit");
     MwPcwInit();
+    MwTrace("DriverEntry: MwPcwInit done");
     {
         NTSTATUS st;
         MwTrace("DriverEntry: calling DxgkInitialize");
