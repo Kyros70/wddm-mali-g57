@@ -843,6 +843,7 @@ NTSTATUS MwRet(MW_ADAPTER *A, PCWSTR Name, NTSTATUS St);
 void MwEnter(MW_ADAPTER *A, PCWSTR Name);
 
 /* trace.c: C:\Windows\maliwddm.log, every line on disk before the call returns */
+BOOLEAN MwFlagFile(PCWSTR Name);   /* scanout.c: does this \\SystemRoot file exist (passive level only) */
 void MwTraceInit(PUNICODE_STRING RegistryPath);
 void MwTraceStop(void);
 void MwTraceFlush(void);

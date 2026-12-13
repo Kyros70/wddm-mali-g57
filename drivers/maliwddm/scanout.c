@@ -29,7 +29,7 @@
 /* Hardware scan-out is on by default. A file C:\Windows\maliwddm.noscan turns it
  * off for the next boot (create it from Android with the Windows partition
  * mounted), so a black screen is recoverable without editing the registry. */
-static BOOLEAN MwScanFlagFile(void)
+BOOLEAN MwFlagFile(PCWSTR Name)
 {
     UNICODE_STRING u;
     OBJECT_ATTRIBUTES oa;
@@ -39,7 +39,7 @@ static BOOLEAN MwScanFlagFile(void)
 
     if (KeGetCurrentIrql() != PASSIVE_LEVEL)
         return FALSE;
-    RtlInitUnicodeString(&u, L"\\SystemRoot\\maliwddm.noscan");
+    RtlInitUnicodeString(&u, Name);
     InitializeObjectAttributes(&oa, &u, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
     st = ZwCreateFile(&h, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL,
                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN,
@@ -239,7 +239,7 @@ void MwScanStart(MW_ADAPTER *A)
 
     /* Safe default = 0 until verified live via `m5test scan 1` (or persisted
      * via `m5test scan 5` / ScanOut = 1 in Device Parameters). */
-    A->ScanSetting = (MwSetting(A, L"ScanOut", 1) != 0) && !MwScanFlagFile();
+    A->ScanSetting = (MwSetting(A, L"ScanOut", 1) != 0) && !MwFlagFile(L"\\SystemRoot\\maliwddm.noscan");
     MwLog(A, L"ScanOutSetting", A->ScanSetting);
     if (A->ScanSetting) {
         MW_ESCAPE_SCANOUT_DATA d = {0};
