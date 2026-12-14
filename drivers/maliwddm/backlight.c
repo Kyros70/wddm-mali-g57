@@ -52,22 +52,37 @@
  */
 #include "maliwddm.h"
 
-/* Unisoc UMS9230 MIPI DSI host (Infinix Smart 8 X6525, TD4160 panel,
- * 12-bit DCS 0x51 brightness, max 4095, default boot brightness 0x0A5A = 65%). */
-#define DSI_PA                  0x31100000ULL
-#define DSI_GEN_HDR             0x6Cu
-#define DSI_GEN_PLD_DATA        0x70u
-#define DSI_CMD_MODE_STATUS     0x98u
-#define DSI_WDATA_FIFO_EMPTY    (1u << 3)
-#define DSI_CMD_FIFO_EMPTY      (1u << 5)
-#define BL_MAP_SIZE             0x1000u
-#define BL_DSI_MAX              4095u
-#define BL_DSI_DEFAULT_PCT      65u
+/* FreeYond M5A (UMS9230): the backlight is the AON PWM channel 2 (kernel: pwms 2, scale 1023),
+ * the same register block sprdpwrkey drives for the 0..255 brightness (HKLM\\SOFTWARE\\SprdPwrKey).
+ * The slider's percent maps to the 0..255 Android level and then to the panel's PWM duty table. */
+#define PWM_PA                  0x643F0040ULL
+#define PWM_REG_DUTY            0x08u
+#define PWM_DUTY_MASK           0xFFFFu
+#define BL_MAP_SIZE             0x20u
 
-#define BL_LEVEL_MIN            10u
+#define BL_LEVEL_MIN            2u
 #define BL_LEVEL_MAX            100u
 #define BL_RAMP_TICKS           8u
 #define BL_TICK_100NS           (-150000LL)     /* 15 ms, about one clock tick */
+
+static const USHORT g_Levels[256] = {
+    0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18,
+    19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 31, 33, 35, 37, 39,
+    41, 43, 45, 47, 48, 50, 52, 54, 56, 58, 60, 62, 64, 67, 69, 72,
+    74, 76, 78, 80, 82, 84, 86, 88, 90, 92, 94, 96, 98, 100, 102, 104,
+    107, 109, 112, 114, 116, 118, 120, 122, 124, 126, 128, 130, 132, 134, 136, 138,
+    140, 142, 144, 147, 149, 151, 154, 156, 158, 160, 162, 164, 166, 168, 170, 172,
+    175, 178, 181, 184, 187, 190, 193, 196, 199, 203, 205, 208, 211, 214, 217, 220,
+    223, 226, 229, 234, 237, 240, 243, 247, 250, 253, 256, 259, 263, 266, 269, 270,
+    274, 277, 280, 283, 287, 290, 294, 297, 300, 303, 307, 310, 314, 318, 325, 329,
+    334, 339, 340, 343, 347, 350, 354, 358, 365, 369, 374, 380, 382, 385, 389, 392,
+    396, 400, 407, 411, 416, 422, 426, 430, 434, 438, 442, 446, 452, 457, 460, 464,
+    470, 474, 480, 486, 492, 498, 504, 508, 512, 516, 522, 527, 532, 536, 540, 545,
+    550, 555, 561, 568, 574, 579, 584, 589, 594, 600, 605, 610, 615, 620, 625, 630,
+    635, 641, 647, 652, 657, 662, 667, 673, 688, 694, 700, 706, 712, 716, 720, 725,
+    730, 735, 740, 746, 752, 758, 764, 770, 776, 782, 790, 798, 810, 820, 830, 840,
+    850, 860, 870, 880, 890, 900, 920, 940, 950, 960, 970, 980, 990, 1010, 1020, 1023,
+};
 
 /* GUID_DEVINTERFACE_BRIGHTNESS and _2 (dispmprt.h). Kept here so that this
  * file does not need INITGUID for the WDK's copies. */
@@ -79,45 +94,57 @@ static __inline void BlWrite(MW_ADAPTER *A, ULONG Off, ULONG V)
     WRITE_REGISTER_ULONG((volatile ULONG *)(A->BlVa + Off), V);
 }
 
+/* Windows slider percent -> Android level 0..255: the AOSP brightness slider curve (HLG, BrightnessUtils.convertGammaToLinear), so the slider feels the same as on Android. Never 0 above 0%. */
+static const UCHAR g_Curve[101] = {
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2,
+    2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8,
+    9, 9, 10, 10, 11, 12, 12, 13, 14, 14, 15, 16, 16, 17, 18, 19,
+    20, 20, 21, 22, 23, 24, 25, 26, 27, 29, 30, 31, 33, 34, 36, 37,
+    39, 41, 43, 45, 48, 50, 53, 55, 58, 61, 64, 68, 71, 75, 79, 83,
+    87, 92, 97, 102, 108, 114, 120, 126, 133, 141, 148, 157, 165, 174, 184, 194,
+    205, 217, 229, 241, 255,
+};
+
 static __inline ULONG BlRead(MW_ADAPTER *A, ULONG Off)
 {
     return READ_REGISTER_ULONG((volatile ULONG *)(A->BlVa + Off));
 }
 
-/* Send 12-bit MIPI DCS 0x51 (Set Display Brightness) over Unisoc DSI host.
- * Bounded FIFO poll so DPC/DISPATCH_LEVEL callers never stall long. */
 static void BlSetDuty(MW_ADAPTER *A, ULONG Duty)
 {
-    ULONG payload, st, i;
-
     if (A->BlVa == NULL)
         return;
-    if (Duty > BL_DSI_MAX)
-        Duty = BL_DSI_MAX;
+    Duty &= PWM_DUTY_MASK;
     if (Duty == A->BlDuty)
         return;
-    for (i = 0; i < 200; i++) {
-        st = BlRead(A, DSI_CMD_MODE_STATUS);
-        if (st == 0xFFFFFFFFu)
-            return;
-        if ((st & (DSI_WDATA_FIFO_EMPTY | DSI_CMD_FIFO_EMPTY)) ==
-            (DSI_WDATA_FIFO_EMPTY | DSI_CMD_FIFO_EMPTY))
-            break;
-        KeStallExecutionProcessor(1);
-    }
-    if (i == 200)
-        return;
-    payload = 0x51u | (((Duty >> 8) & 0x0Fu) << 8) | ((Duty & 0xFFu) << 16);
-    BlWrite(A, DSI_GEN_PLD_DATA, payload);
-    KeMemoryBarrier();
-    BlWrite(A, DSI_GEN_HDR, 0x00000339u);
+    BlWrite(A, PWM_REG_DUTY, Duty);
     KeMemoryBarrier();
     A->BlDuty = Duty;
 }
 
 static ULONG BlLevelDuty(MW_ADAPTER *A, ULONG Level)
 {
-    return (ULONG)(((ULONG64)A->BlPeriod * Level + 50) / 100);
+    UNREFERENCED_PARAMETER(A);
+    if (Level > 100)
+        Level = 100;
+    return g_Levels[g_Curve[Level]];
+}
+
+static UCHAR BlDutyToLevel(ULONG Duty)
+{
+    ULONG best = 0, bestDiff = 0xFFFFFFFFu, i;
+    ULONG bestP = BL_LEVEL_MAX, bestPDiff = 0xFFFFFFFFu, p;
+    for (i = 0; i < 256; i++) {
+        ULONG d = g_Levels[i];
+        ULONG diff = d > Duty ? d - Duty : Duty - d;
+        if (diff < bestDiff) { bestDiff = diff; best = i; }
+    }
+    for (p = BL_LEVEL_MIN; p <= BL_LEVEL_MAX; p++) {
+        ULONG a = g_Curve[p];
+        ULONG diff = a > best ? a - best : best - a;
+        if (diff < bestPDiff) { bestPDiff = diff; bestP = p; }
+    }
+    return (UCHAR)bestP;
 }
 
 static UCHAR BlClamp(ULONG Level)
@@ -221,6 +248,13 @@ static NTSTATUS BlSet(PVOID Context, UCHAR Brightness)
 static NTSTATUS BlGet(PVOID Context, PUCHAR Brightness)
 {
     MW_ADAPTER *a = (MW_ADAPTER *)Context;
+    if (a->BlVa != NULL && !a->BlOff && a->BlTick >= BL_RAMP_TICKS) {
+        ULONG duty = BlRead(a, PWM_REG_DUTY) & PWM_DUTY_MASK;
+        if (duty != 0 && duty != a->BlDuty) {
+            a->BlDuty = duty;
+            a->BlLevel = BlClamp(BlDutyToLevel(duty));
+        }
+    }
     *Brightness = a->BlLevel;
     return STATUS_SUCCESS;
 }
@@ -311,15 +345,15 @@ NTSTATUS MwBacklightQueryInterface(MW_ADAPTER *A, PQUERY_INTERFACE Qi)
 
 /* ---- start, stop, power ---- */
 
-/* UMS9230 always drives an internal MIPI DSI panel. */
+/* The M5A always has its internal MIPI DSI panel and PWM backlight. */
 BOOLEAN MwBacklightPresent(MW_ADAPTER *A)
 {
     UNREFERENCED_PARAMETER(A);
     return TRUE;
 }
 
-/* PASSIVE_LEVEL, from StartDevice. Maps Unisoc UMS9230 MIPI DSI host
- * (0x31100000) so display.c reports D3DKMDT_VOT_INTERNAL and Windows 11
+/* PASSIVE_LEVEL, from StartDevice. Maps the AON PWM backlight channel
+ * so display.c reports D3DKMDT_VOT_INTERNAL and Windows 11
  * exposes the native Quick Settings / Settings brightness slider. */
 void MwBacklightStart(MW_ADAPTER *A)
 {
@@ -339,22 +373,22 @@ void MwBacklightStart(MW_ADAPTER *A)
         MwLog(A, L"Backlight", 0);
         return;
     }
-    pa.QuadPart = (LONGLONG)DSI_PA;
+    pa.QuadPart = (LONGLONG)PWM_PA;
     va = (PUCHAR)MmMapIoSpaceEx(pa, BL_MAP_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
     if (va == NULL) {
         MwLog(A, L"Fail_Backlight", 2);
         return;
     }
-    status = READ_REGISTER_ULONG((volatile ULONG *)(va + DSI_CMD_MODE_STATUS));
-    MwLog(A, L"BacklightDsiStatus", status);
+    status = READ_REGISTER_ULONG((volatile ULONG *)(va + PWM_REG_DUTY));
+    MwLog(A, L"BacklightPwmDuty", status);
     if (status == 0xFFFFFFFFu) {
         MmUnmapIoSpace(va, BL_MAP_SIZE);
         MwLog(A, L"Fail_Backlight", 3);
         return;
     }
-    A->BlPeriod = BL_DSI_MAX;
-    A->BlLevel = BL_DSI_DEFAULT_PCT;
-    A->BlDuty = BlLevelDuty(A, A->BlLevel);
+    A->BlPeriod = 1023;
+    A->BlDuty = status & PWM_DUTY_MASK;
+    A->BlLevel = BlClamp(BlDutyToLevel(A->BlDuty));
     A->BlTarget = A->BlDuty;
     A->BlVa = va;
     MwLog(A, L"BacklightFirmwareLevel", A->BlLevel);
@@ -382,7 +416,8 @@ void MwBacklightStop(MW_ADAPTER *A)
      * the screen next (Basic Display after a driver update) does not know
      * about the backlight and would show a dark screen. */
     KeAcquireSpinLock(&A->BlLock, &irql);
-    BlSetDuty(A, BlLevelDuty(A, A->BlLevel));
+    if (A->BlOff)
+        BlSetDuty(A, BlLevelDuty(A, A->BlLevel));
     A->BlOff = FALSE;
     va = A->BlVa;
     A->BlVa = NULL;
