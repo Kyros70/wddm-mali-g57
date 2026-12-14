@@ -169,6 +169,8 @@ void MwScanStart(MW_ADAPTER *A)
 
     MwLog(A, L"DpuVer", ver);
     MwLog(A, L"DpuCfg0", cfg0);
+    MwLog(A, L"DpuDpiH", R(A, 0x1F4));
+    MwLog(A, L"DpuDpiV", R(A, 0x1F8));
     MwLog(A, L"DpuLay0Addr", layAddr);
     MwLog(A, L"DpuLay0Ctrl", layCtrl);
     MwLog(A, L"DpuLay0Size", laySize);
