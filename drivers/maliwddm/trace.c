@@ -283,6 +283,29 @@ void MwTrace(PCSTR Fmt, ...)
     MwTraceFlush();
 }
 
+/* One small text file, written once per start at PASSIVE_LEVEL (overwritten
+ * each boot), for values that are worth reading from Android without the
+ * trace on. */
+void MwWriteTextFile(PCWSTR Path, PCSTR Text)
+{
+    UNICODE_STRING us;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK iosb;
+    HANDLE h = NULL;
+    size_t len = 0;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return;
+    RtlInitUnicodeString(&us, Path);
+    InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!NT_SUCCESS(ZwCreateFile(&h, GENERIC_WRITE | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL, 0,
+                                 FILE_OVERWRITE_IF, FILE_SYNCHRONOUS_IO_NONALERT | FILE_WRITE_THROUGH, NULL, 0)))
+        return;
+    if (NT_SUCCESS(RtlStringCbLengthA(Text, 1024, &len)))
+        (void)ZwWriteFile(h, NULL, NULL, NULL, &iosb, (PVOID)Text, (ULONG)len, NULL, NULL);
+    ZwClose(h);
+}
+
 /* From DriverEntry, first thing. */
 void MwTraceInit(PUNICODE_STRING RegistryPath)
 {

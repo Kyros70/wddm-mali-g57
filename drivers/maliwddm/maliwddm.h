@@ -849,6 +849,7 @@ void MwTraceStop(void);
 void MwTraceFlush(void);
 BOOLEAN MwTraceOn(void);
 void MwTrace(PCSTR Fmt, ...);
+void MwWriteTextFile(PCWSTR Path, PCSTR Text);
 
 /* adapter.c: StopDevice's work, from StopDevice and from
  * StopDeviceAndReleasePostDisplayOwnership; once per start. */

@@ -171,6 +171,19 @@ void MwScanStart(MW_ADAPTER *A)
     MwLog(A, L"DpuCfg0", cfg0);
     MwLog(A, L"DpuDpiH", R(A, 0x1F4));
     MwLog(A, L"DpuDpiV", R(A, 0x1F8));
+    {
+        ULONG dh = R(A, 0x1F4), dv = R(A, 0x1F8);
+        ULONG ht = 720u + (dh & 0xFFu) + ((dh >> 8) & 0xFFFu) + ((dh >> 20) & 0xFFFu);
+        ULONG vt = 1612u + (dv & 0xFFu) + ((dv >> 8) & 0xFFFu) + ((dv >> 20) & 0xFFFu);
+        ULONG fps10 = (ht != 0 && vt != 0) ? (ULONG)(1536000000ULL / ((ULONGLONG)ht * vt)) : 0;
+        CHAR txt[512];
+        (void)RtlStringCbPrintfA(txt, sizeof(txt),
+            "DpuVer 0x%08x\r\nDpuCfg0 0x%08x\r\nDPI_H_TIMING 0x%08x\r\nDPI_V_TIMING 0x%08x\r\n"
+            "htotal %u vtotal %u\r\nrefresh at a 153.6 MHz pixel clock: %u.%u Hz\r\n"
+            "(stock dtbo: vtotal 2668 = 60.5 Hz timing, vtotal 1948 = 90.0 Hz timing)\r\n",
+            ver, cfg0, dh, dv, ht, vt, fps10 / 10u, fps10 % 10u);
+        MwWriteTextFile(L"\\SystemRoot\\maliwddm-display.txt", txt);
+    }
     MwLog(A, L"DpuLay0Addr", layAddr);
     MwLog(A, L"DpuLay0Ctrl", layCtrl);
     MwLog(A, L"DpuLay0Size", laySize);
