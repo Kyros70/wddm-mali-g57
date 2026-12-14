@@ -289,7 +289,7 @@ void MwTraceInit(PUNICODE_STRING RegistryPath)
     RTL_OSVERSIONINFOW vi = { sizeof(vi) };
 
     ExInitializeFastMutex(&TrFile);
-    if (TraceSetting(RegistryPath, L"Trace", 1) == 0)
+    if (TraceSetting(RegistryPath, L"Trace", 0) == 0)
         return;
     KeInitializeEvent(&TrEvent, SynchronizationEvent, FALSE);
     TrOn = 1;
