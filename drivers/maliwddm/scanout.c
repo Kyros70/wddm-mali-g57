@@ -213,7 +213,7 @@ static void MwHw90(MW_ADAPTER *A)
         }
     }
 
-    if (mc0 != 0 || va0 != 1612u || (vb0 & 0x3FFu) != 1020u || ((vb0 >> 10) & 0x3FFu) != 32u ||
+    if ((mc0 & 1u) != 0 || va0 != 1612u || (vb0 & 0x3FFu) != 1020u || ((vb0 >> 10) & 0x3FFu) != 32u ||
         ((vb0 >> 20) & 0x3FFu) != 4u || r == 0) {
         (void)RtlStringCbPrintfA(txt, sizeof(txt),
             "hw90: abort, DSI host does not look like the stock 60 Hz video setup\r\n"
@@ -258,7 +258,7 @@ static void MwHw90(MW_ADAPTER *A)
     W(A, DPU_DPI_V, HW90_V_90);
     KeMemoryBarrier();
 
-    DsiW(D, DSI_MODE_CFG, 0u);
+    DsiW(D, DSI_MODE_CFG, mc0);
     DsiW(D, DSI_SOFT_RESET, 0u);
     KeStallExecutionProcessor(100);
     DsiW(D, DSI_SOFT_RESET, 1u);
