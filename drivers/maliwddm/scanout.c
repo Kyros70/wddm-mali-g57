@@ -162,7 +162,7 @@ static __inline void DsiW(PUCHAR D, ULONG Off, ULONG V)
     WRITE_REGISTER_ULONG((volatile ULONG *)(D + Off), V);
 }
 
-/* Opt-in (C:\Windows\maliwddm.hw90): move the real DPU DPI + DSI host video timing from the
+/* Move the real DPU DPI + DSI host video timing from the
  * 60 Hz timing the bootloader leaves (dtbo timing0) to the 90 Hz timing (dtbo timing1), same
  * 153.6 MHz pixel clock and same PHY bit clock, only hbp 160->75 and vfp 1020->300.
  * Mirrors mainline sprd_dsi_dpi_video()/sprd_dpi_init(). Every value is checked against what
@@ -176,9 +176,6 @@ static void MwHw90(MW_ADAPTER *A)
     ULONG r = 0, i, hsa, hbp, lt1, hb1, vb1, sd1;
     ULONG cmd, dpuCtrl;
     BOOLEAN done = FALSE;
-
-    if (!MwFlagFile(L"\\SystemRoot\\maliwddm.hw90"))
-        return;
 
     h0 = R(A, DPU_DPI_H);
     v0 = R(A, DPU_DPI_V);
