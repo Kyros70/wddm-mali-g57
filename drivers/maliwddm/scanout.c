@@ -128,6 +128,163 @@ static void Zap(MW_ADAPTER *A)
 
 /* PASSIVE_LEVEL, from MwDisplayStart. Probes UMS9230 DPU r5p0 + IOMMU VAU
  * read-only and prepares the flat page table without altering live scan-out. */
+#define DSI_PA                  0x31100000ULL
+#define DSI_SIZE                0x1000u
+#define DSI_SOFT_RESET          0x04u
+#define DSI_MODE_CFG            0x18u
+#define DSI_VIDEO_LINE_HBLK     0x28u
+#define DSI_VIDEO_LINE_TIME     0x2Cu
+#define DSI_VIDEO_VBLK_LINES    0x30u
+#define DSI_VIDEO_VACTIVE       0x34u
+#define DSI_VIDEO_SIG_DELAY     0xD0u
+#define DPU_INT_EN              0x1E0u
+#define DPU_INT_CLR             0x1E4u
+#define DPU_INT_STS             0x1E8u
+#define DPU_DPI_H               0x1F4u
+#define DPU_DPI_V               0x1F8u
+#define BIT_DPU_RUN             (1u << 0)
+#define BIT_DPU_STOP            (1u << 1)
+
+#define HW90_H_60               0x04b0a004u
+#define HW90_V_60               0x3fc02004u
+#define HW90_H_90               0x04b04b04u
+#define HW90_V_90               0x12c02004u
+#define HW90_HTOT_60            959u
+#define HW90_HTOT_90            874u
+
+static __inline ULONG DsiR(PUCHAR D, ULONG Off)
+{
+    return READ_REGISTER_ULONG((volatile ULONG *)(D + Off));
+}
+
+static __inline void DsiW(PUCHAR D, ULONG Off, ULONG V)
+{
+    WRITE_REGISTER_ULONG((volatile ULONG *)(D + Off), V);
+}
+
+/* Opt-in (C:\Windows\maliwddm.hw90): move the real DPU DPI + DSI host video timing from the
+ * 60 Hz timing the bootloader leaves (dtbo timing0) to the 90 Hz timing (dtbo timing1), same
+ * 153.6 MHz pixel clock and same PHY bit clock, only hbp 160->75 and vfp 1020->300.
+ * Mirrors mainline sprd_dsi_dpi_video()/sprd_dpi_init(). Every value is checked against what
+ * the hardware reports first, and nothing is written if anything differs. */
+static void MwHw90(MW_ADAPTER *A)
+{
+    PHYSICAL_ADDRESS pa;
+    PUCHAR D;
+    CHAR txt[1024];
+    ULONG h0, v0, lt0, hb0, vb0, va0, sd0, mc0, ie0;
+    ULONG r = 0, i, hsa, hbp, lt1, hb1, vb1, sd1;
+    ULONG cmd, dpuCtrl;
+    BOOLEAN done = FALSE;
+
+    if (!MwFlagFile(L"\\SystemRoot\\maliwddm.hw90"))
+        return;
+
+    h0 = R(A, DPU_DPI_H);
+    v0 = R(A, DPU_DPI_V);
+    if (h0 == HW90_H_90 && v0 == HW90_V_90) {
+        MwWriteTextFile(L"\\SystemRoot\\maliwddm-hw90.txt", "hw90: DPU already at the 90 Hz timing, nothing to do\r\n");
+        return;
+    }
+    if (h0 != HW90_H_60 || v0 != HW90_V_60) {
+        (void)RtlStringCbPrintfA(txt, sizeof(txt), "hw90: abort, DPI timing is not the stock 60 Hz one: H %08x V %08x\r\n", h0, v0);
+        MwWriteTextFile(L"\\SystemRoot\\maliwddm-hw90.txt", txt);
+        return;
+    }
+
+    pa.QuadPart = (LONGLONG)DSI_PA;
+    D = (PUCHAR)MmMapIoSpaceEx(pa, DSI_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
+    if (D == NULL) {
+        MwWriteTextFile(L"\\SystemRoot\\maliwddm-hw90.txt", "hw90: abort, cannot map the DSI host\r\n");
+        return;
+    }
+
+    mc0  = DsiR(D, DSI_MODE_CFG);
+    hb0  = DsiR(D, DSI_VIDEO_LINE_HBLK);
+    lt0  = DsiR(D, DSI_VIDEO_LINE_TIME);
+    vb0  = DsiR(D, DSI_VIDEO_VBLK_LINES);
+    va0  = DsiR(D, DSI_VIDEO_VACTIVE);
+    sd0  = DsiR(D, DSI_VIDEO_SIG_DELAY) & 0xFFFFFFu;
+
+    hsa = (hb0 >> 16) & 0xFFFFu;
+    hbp = hb0 & 0xFFFFu;
+    for (i = 850; i <= 950; i++) {
+        if ((HW90_HTOT_60 * i) / 1000u == lt0 && (4u * i) / 1000u == hsa && (160u * i) / 1000u == hbp) {
+            r = i;
+            if (i >= 899)
+                break;
+        }
+    }
+
+    if (mc0 != 0 || va0 != 1612u || (vb0 & 0x3FFu) != 1020u || ((vb0 >> 10) & 0x3FFu) != 32u ||
+        ((vb0 >> 20) & 0x3FFu) != 4u || r == 0) {
+        (void)RtlStringCbPrintfA(txt, sizeof(txt),
+            "hw90: abort, DSI host does not look like the stock 60 Hz video setup\r\n"
+            "mode_cfg %08x hblk %08x line_time %08x vblk %08x vactive %08x sig_delay %08x ratio %u\r\n",
+            mc0, hb0, lt0, vb0, va0, sd0, r);
+        MwWriteTextFile(L"\\SystemRoot\\maliwddm-hw90.txt", txt);
+        MmUnmapIoSpace(D, DSI_SIZE);
+        return;
+    }
+
+    lt1 = (HW90_HTOT_90 * r) / 1000u;
+    hb1 = (hb0 & 0xFFFF0000u) | ((75u * r) / 1000u);
+    vb1 = (vb0 & ~0x3FFu) | 300u;
+    sd1 = (ULONG)(USHORT)((95u * HW90_HTOT_90 * r) / 100000u);
+
+    ie0 = R(A, DPU_INT_EN);
+    W(A, DPU_INT_EN, ie0 | 1u);
+    W(A, DPU_INT_CLR, 0xFFu);
+    KeMemoryBarrier();
+    dpuCtrl = R(A, DPU_CTRL);
+    W(A, DPU_CTRL, dpuCtrl | BIT_DPU_STOP);
+    KeMemoryBarrier();
+    for (i = 0; i < 100; i++) {
+        if ((R(A, DPU_INT_STS) & 1u) != 0) {
+            done = TRUE;
+            break;
+        }
+        KeStallExecutionProcessor(1000);
+    }
+    W(A, DPU_INT_CLR, 0xFFu);
+
+    DsiW(D, DSI_MODE_CFG, 1u);
+    DsiW(D, DSI_SOFT_RESET, 0u);
+    DsiW(D, DSI_VIDEO_SIG_DELAY, (DsiR(D, DSI_VIDEO_SIG_DELAY) & ~0xFFFFFFu) | sd1);
+    DsiW(D, DSI_VIDEO_LINE_TIME, lt1);
+    DsiW(D, DSI_VIDEO_LINE_HBLK, hb1);
+    DsiW(D, DSI_VIDEO_VBLK_LINES, vb1);
+    DsiW(D, DSI_SOFT_RESET, 1u);
+    KeMemoryBarrier();
+
+    W(A, DPU_DPI_H, HW90_H_90);
+    W(A, DPU_DPI_V, HW90_V_90);
+    KeMemoryBarrier();
+
+    DsiW(D, DSI_MODE_CFG, 0u);
+    DsiW(D, DSI_SOFT_RESET, 0u);
+    KeStallExecutionProcessor(100);
+    DsiW(D, DSI_SOFT_RESET, 1u);
+    KeMemoryBarrier();
+
+    W(A, DPU_INT_EN, ie0);
+    W(A, DPU_CTRL, R(A, DPU_CTRL) | BIT_DPU_RUN);
+    KeMemoryBarrier();
+
+    cmd = (ULONG)(1536000000ULL / ((ULONGLONG)(720u + 4u + 75u + 75u) * (1612u + 4u + 32u + 300u)));
+    (void)RtlStringCbPrintfA(txt, sizeof(txt),
+        "hw90: applied, stop done %u, ratio %u, expect %u.%u Hz\r\n"
+        "before: DPI_H %08x DPI_V %08x line_time %u hblk %08x vblk %08x sig_delay %u\r\n"
+        "after:  DPI_H %08x DPI_V %08x line_time %u hblk %08x vblk %08x sig_delay %u mode_cfg %08x\r\n",
+        done ? 1u : 0u, r, cmd / 10u, cmd % 10u,
+        h0, v0, lt0, hb0, vb0, sd0,
+        R(A, DPU_DPI_H), R(A, DPU_DPI_V), DsiR(D, DSI_VIDEO_LINE_TIME), DsiR(D, DSI_VIDEO_LINE_HBLK),
+        DsiR(D, DSI_VIDEO_VBLK_LINES), DsiR(D, DSI_VIDEO_SIG_DELAY) & 0xFFFFFFu, DsiR(D, DSI_MODE_CFG));
+    MwWriteTextFile(L"\\SystemRoot\\maliwddm-hw90.txt", txt);
+    MmUnmapIoSpace(D, DSI_SIZE);
+}
+
+
 void MwScanStart(MW_ADAPTER *A)
 {
     PHYSICAL_ADDRESS lo = {0}, hi, dpu;
@@ -247,6 +404,8 @@ void MwScanStart(MW_ADAPTER *A)
 
     for (i = 0; i < MW_SCAN_SLOTS_MAX; i++)
         A->ScanSlot[i] = NULL;
+
+    MwHw90(A);
 
     A->ScanReady = TRUE;
     MwLog(A, L"DpuScanEligible", 1);
