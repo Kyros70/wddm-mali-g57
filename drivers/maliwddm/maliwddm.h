@@ -24,6 +24,11 @@
 #include "dual_calc.h"
 #include "dp_calc.h"
 
+#ifndef MW_LOGGING
+#define MW_LOGGING 0
+#endif
+extern volatile LONG MwLogging;
+
 /* The adapter's own power and ACPI target (video.h; dispmprt.h has it in newer WDKs). */
 #ifndef DISPLAY_ADAPTER_HW_ID
 #define DISPLAY_ADAPTER_HW_ID   0xFFFFFFFFu

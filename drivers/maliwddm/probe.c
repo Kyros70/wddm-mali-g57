@@ -351,6 +351,8 @@ static WCHAR ProbeKeyName[16];
 
 static BOOLEAN ProbeOn(void)
 {
+    if (!MwLogging)
+        return FALSE;
     return MwWddmProbe != 0 || MwProbeWatchdog != 0;
 }
 

@@ -269,12 +269,14 @@ void MwTraceFlush(void)
     ExReleaseFastMutex(&TrFile);
 }
 
+volatile LONG MwLogging = MW_LOGGING;
+
 void MwTrace(PCSTR Fmt, ...)
 {
     CHAR body[MW_TR_LINE - 48];
     va_list ap;
 
-    if (!TrOn)
+    if (!MwLogging || !TrOn)
         return;
     va_start(ap, Fmt);
     (void)RtlStringCbVPrintfA(body, sizeof(body), Fmt, ap);
@@ -294,7 +296,7 @@ void MwWriteTextFile(PCWSTR Path, PCSTR Text)
     HANDLE h = NULL;
     size_t len = 0;
 
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+    if (!MwLogging || KeGetCurrentIrql() != PASSIVE_LEVEL)
         return;
     RtlInitUnicodeString(&us, Path);
     InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
@@ -312,7 +314,7 @@ void MwTraceInit(PUNICODE_STRING RegistryPath)
     RTL_OSVERSIONINFOW vi = { sizeof(vi) };
 
     ExInitializeFastMutex(&TrFile);
-    if (TraceSetting(RegistryPath, L"Trace", 0) == 0)
+    if (!MwLogging || TraceSetting(RegistryPath, L"Trace", 0) == 0)
         return;
     KeInitializeEvent(&TrEvent, SynchronizationEvent, FALSE);
     TrOn = 1;

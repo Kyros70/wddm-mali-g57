@@ -50,6 +50,8 @@ void MwLog(MW_ADAPTER *A, PCWSTR Name, ULONG Value)
     UNICODE_STRING name, subName = RTL_CONSTANT_STRING(L"maliwddm");
     OBJECT_ATTRIBUTES oa;
 
+    if (!MwLogging)
+        return;
     DbgPrintEx(DPFLTR_IHVVIDEO_ID, DPFLTR_ERROR_LEVEL, "maliwddm: %ws = 0x%08x\n", Name, Value);
     MwTrace("log %ws = 0x%08x", Name, Value);
     if (A == NULL || A->Pdo == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL)
@@ -90,7 +92,7 @@ void MwLogHook(void *Owner, PCWSTR Name, ULONG Value)
  * "Enter_<ddi>". */
 void MwEnter(MW_ADAPTER *A, PCWSTR Name)
 {
-    if (A == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL)
+    if (!MwLogging || A == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL)
         return;
     ULONG h = 0;
     for (PCWSTR c = Name; *c; c++)
@@ -103,7 +105,7 @@ void MwEnter(MW_ADAPTER *A, PCWSTR Name)
 
 NTSTATUS MwRet(MW_ADAPTER *A, PCWSTR Name, NTSTATUS St)
 {
-    if (A == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL)
+    if (!MwLogging || A == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL)
         return St;
     ULONG h = 0;
     for (PCWSTR c = Name; *c; c++)
