@@ -215,28 +215,30 @@ static void FillSignal(MW_ADAPTER *Dev, D3DKMDT_VIDEO_SIGNAL_INFO *S)
     S->ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
 }
 
-/* 60 Hz (the M5A panel as the bootloader leaves it) unless RefreshHz says otherwise.
+/* 90 Hz (the M5A panel) unless C:\\Windows\\maliwddm.60hz exists or RefreshHz says otherwise.
  * Decided once, so the timing and the EDID always agree. */
 static ULONG MwPickHz(MW_ADAPTER *A)
 {
     static volatile LONG Cached = 0;
 
     if (Cached == 0) {
-        ULONG hz = MwSetting(A, L"RefreshHz", 60);
+        ULONG hz = MwSetting(A, L"RefreshHz", 90);
 
         if (KeGetCurrentIrql() != PASSIVE_LEVEL)
-            return (hz < 30 || hz > 120) ? 60 : hz;
-        if (hz < 30 || hz > 120)
+            return (hz < 30 || hz > 120) ? 90 : hz;
+        if (MwFlagFile(L"\\SystemRoot\\maliwddm.60hz"))
             hz = 60;
+        if (hz < 30 || hz > 120)
+            hz = 90;
         Cached = (LONG)hz;
     }
     return (ULONG)Cached;
 }
 
-/* Default timing for UMS9230 MIPI DSI panel: 60 Hz (configurable via
+/* Default timing for UMS9230 MIPI DSI panel: 90 Hz (configurable via
  * RefreshHz in Device Parameters, 30..120 Hz) with +280/+45 blanking.
  * Exact integer pixel rate so FillSignal and EX_TIMER_HIGH_RESOLUTION
- * VSync pace DWM cleanly at 60 Hz (16.667 ms). */
+ * VSync pace DWM cleanly at 90 Hz (11.111 ms). */
 static void TimingMadeUp(MW_ADAPTER *Dev)
 {
     ULONG hz = MwPickHz(Dev);
